@@ -60,6 +60,7 @@ public class Main {
         logInfo("2: " + (mode == 2 ? "(aktiv)" : "") + " Maus langsam und natuerlich in einem Bereich bewegen");
         logInfo(String.format("Modus kann als Argument uebergeben werden (1 oder 2). Standard: %d", STANDARD_MODE));
         logInfo("Druecken Sie STRG+C, um das Programm zu beenden.");
+        warnIfWayland();
 
         try {
             Robot robot = new Robot();
@@ -192,6 +193,16 @@ public class Main {
             }
         }
 
+    }
+
+    private static void warnIfWayland() {
+        String sessionType = System.getenv("XDG_SESSION_TYPE");
+        boolean wayland = "wayland".equalsIgnoreCase(sessionType)
+                || (System.getenv("WAYLAND_DISPLAY") != null && !"x11".equalsIgnoreCase(sessionType));
+        if (wayland) {
+            logWarning("Wayland-Sitzung erkannt: java.awt.Robot kann den Mauszeiger unter Wayland (XWayland) "
+                    + "meist nicht bewegen. Bitte mit einer X11-Sitzung starten (Login-Bildschirm: 'Ubuntu on Xorg').");
+        }
     }
 
     private static void logInfo(String message) {
