@@ -1,6 +1,9 @@
 package org.github.ckroeger;
 
 import java.awt.*;
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Random;
 import java.util.logging.Logger;
 
@@ -27,6 +30,10 @@ public class Main {
     private static final int USER_MOVE_TOLERANCE = 2; // Pixel
     private static final int INACTIVITY_TIME_MS = 30_000; // 30 Sekunden
     private static final int INACTIVITY_CHECK_INTERVAL_MS = 500;
+
+    // Wayland-Fallback: Inhibit-Lock wird alle 30 s neu angefordert, jeder Lock haelt 60 s (ueberlappend, ohne Luecke)
+    private static final int INHIBIT_INTERVAL_MS = 30_000;
+    private static final int INHIBIT_LOCK_SECONDS = 60;
 
     private static final Random SHARED_RANDOM = new Random();
     private static boolean quietMode = false;
@@ -60,7 +67,13 @@ public class Main {
         logInfo("2: " + (mode == 2 ? "(aktiv)" : "") + " Maus langsam und natuerlich in einem Bereich bewegen");
         logInfo(String.format("Modus kann als Argument uebergeben werden (1 oder 2). Standard: %d", STANDARD_MODE));
         logInfo("Druecken Sie STRG+C, um das Programm zu beenden.");
-        warnIfWayland();
+        if (isWayland()) {
+            warnWayland();
+            if (runWaylandFallback()) {
+                return;
+            }
+            System.err.println("WARNUNG: Fallback nicht moeglich, versuche es trotzdem mit java.awt.Robot.");
+        }
 
         try {
             Robot robot = new Robot();
@@ -195,14 +208,55 @@ public class Main {
 
     }
 
-    private static void warnIfWayland() {
+    private static boolean isWayland() {
         String sessionType = System.getenv("XDG_SESSION_TYPE");
-        boolean wayland = "wayland".equalsIgnoreCase(sessionType)
+        return "wayland".equalsIgnoreCase(sessionType)
                 || (System.getenv("WAYLAND_DISPLAY") != null && !"x11".equalsIgnoreCase(sessionType));
-        if (wayland) {
-            // Direkt auf stderr, damit die Warnung auch mit -q sichtbar bleibt
-            System.err.println("WARNUNG: Wayland-Sitzung erkannt: java.awt.Robot kann den Mauszeiger unter Wayland (XWayland) "
-                    + "meist nicht bewegen. Bitte mit einer X11-Sitzung starten (Login-Bildschirm: 'Ubuntu on Xorg').");
+    }
+
+    private static void warnWayland() {
+        // Direkt auf stderr, damit die Warnung auch mit -q sichtbar bleibt
+        System.err.println("WARNUNG: Wayland-Sitzung erkannt: java.awt.Robot kann den Mauszeiger unter Wayland (XWayland) "
+                + "meist nicht bewegen. Es wird stattdessen alle " + (INHIBIT_INTERVAL_MS / 1000)
+                + " Sekunden 'systemd-inhibit' aufgerufen (verhindert Idle/Sperre, bewegt aber keine Maus). "
+                + "Fuer echte Mausbewegung mit einer X11-Sitzung starten (Login-Bildschirm: 'Ubuntu on Xorg').");
+    }
+
+    /**
+     * Wayland-Fallback: ruft periodisch systemd-inhibit auf.
+     *
+     * @return false, wenn systemd-inhibit nicht gestartet werden konnte (dann Robot-Versuch)
+     */
+    private static boolean runWaylandFallback() {
+        final List<Process> processes = new ArrayList<>();
+        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+            synchronized (processes) {
+                for (Process p : processes) {
+                    p.destroy();
+                }
+            }
+        }));
+        logInfo("Wayland-Fallback gestartet: systemd-inhibit wird alle " + (INHIBIT_INTERVAL_MS / 1000) + " Sekunden aufgerufen.");
+        try {
+            while (true) {
+                Process p = new ProcessBuilder("systemd-inhibit", "--what=idle:sleep", "--who=simple-activiti",
+                        "--why=aktiv", "sleep", String.valueOf(INHIBIT_LOCK_SECONDS))
+                        .redirectErrorStream(true)
+                        .redirectOutput(ProcessBuilder.Redirect.INHERIT)
+                        .start();
+                synchronized (processes) {
+                    processes.removeIf(old -> !old.isAlive());
+                    processes.add(p);
+                }
+                Thread.sleep(INHIBIT_INTERVAL_MS);
+            }
+        } catch (IOException e) {
+            logSevere("systemd-inhibit konnte nicht gestartet werden: " + e.getMessage());
+            return false;
+        } catch (InterruptedException e) {
+            logInfo("--- Simple Activiti beendet ---");
+            Thread.currentThread().interrupt();
+            return true;
         }
     }
 
