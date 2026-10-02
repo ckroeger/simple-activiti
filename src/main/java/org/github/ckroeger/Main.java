@@ -200,7 +200,8 @@ public class Main {
         boolean wayland = "wayland".equalsIgnoreCase(sessionType)
                 || (System.getenv("WAYLAND_DISPLAY") != null && !"x11".equalsIgnoreCase(sessionType));
         if (wayland) {
-            logWarning("Wayland-Sitzung erkannt: java.awt.Robot kann den Mauszeiger unter Wayland (XWayland) "
+            // Direkt auf stderr, damit die Warnung auch mit -q sichtbar bleibt
+            System.err.println("WARNUNG: Wayland-Sitzung erkannt: java.awt.Robot kann den Mauszeiger unter Wayland (XWayland) "
                     + "meist nicht bewegen. Bitte mit einer X11-Sitzung starten (Login-Bildschirm: 'Ubuntu on Xorg').");
         }
     }
