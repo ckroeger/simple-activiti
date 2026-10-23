@@ -196,7 +196,7 @@ public class Main {
         while (true) { // Endlosschleife ist hier beabsichtigt
             Thread.sleep(INACTIVITY_CHECK_INTERVAL_MS); // Sleep in Schleife ist hier ok
             Point now = MouseInfo.getPointerInfo().getLocation();
-            if (Math.abs(now.x - lastCheck.x) > USER_MOVE_TOLERANCE || Math.abs(now.y - lastCheck.y) > USER_MOVE_TOLERANCE) {
+            if (now!=null && (Math.abs(now.x - lastCheck.x) > USER_MOVE_TOLERANCE || Math.abs(now.y - lastCheck.y) > USER_MOVE_TOLERANCE)) {
                 inactiveStart = System.currentTimeMillis();
                 lastCheck = now;
             }
