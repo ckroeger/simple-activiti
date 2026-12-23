@@ -38,13 +38,23 @@ public class Main {
     private static final Random SHARED_RANDOM = new Random();
     private static boolean quietMode = false;
 
+    // Laufende systemd-inhibit-Prozesse (Wayland-Fallback), werden beim Beenden der JVM aufgeraeumt
+    private static final List<Process> INHIBIT_PROCESSES = new ArrayList<>();
+
+    static {
+        Runtime.getRuntime().addShutdownHook(new Thread(Main::destroyInhibitProcesses));
+    }
+
     public static void main(String[] args) {
         int mode = STANDARD_MODE;
+        boolean trayMode = false;
         // Argumente parsen
         if (args != null && args.length > 0) {
             for (String arg : args) {
                 if ("-q".equals(arg)) {
                     quietMode = true;
+                } else if ("--tray".equals(arg) || "-t".equals(arg)) {
+                    trayMode = true;
                 } else {
                     String input = arg.trim();
                     try {
@@ -66,28 +76,53 @@ public class Main {
         logInfo("1: " + (mode == 1 ? "(aktiv)" : "") + " Maus alle " + (DELAY_MS / 1000) + " Sekunden um " + PIXELS_TO_MOVE + " Pixel bewegen (wie bisher)");
         logInfo("2: " + (mode == 2 ? "(aktiv)" : "") + " Maus langsam und natuerlich in einem Bereich bewegen");
         logInfo(String.format("Modus kann als Argument uebergeben werden (1 oder 2). Standard: %d", STANDARD_MODE));
-        logInfo("Druecken Sie STRG+C, um das Programm zu beenden.");
         if (isWayland()) {
             warnWayland();
-            if (runWaylandFallback()) {
-                return;
-            }
-            System.err.println("WARNUNG: Fallback nicht moeglich, versuche es trotzdem mit java.awt.Robot.");
         }
 
-        try {
-            Robot robot = new Robot();
-            if (mode == 1) {
-                runSimpleMode(robot);
-            } else {
-                runNaturalMode(robot);
+        if (trayMode) {
+            if (TrayApp.start(mode)) {
+                logInfo("Tray-Modus gestartet: Steuerung ueber das Symbol im Infobereich.");
+                return; // AWT-Threads halten die JVM am Leben
             }
-        } catch (AWTException e) {
-            logSevere("Fehler beim Erstellen der Robot-Instanz. Moeglicherweise fehlen Berechtigungen.");
-            logSevere(e.toString());
+            System.err.println("WARNUNG: System-Tray wird nicht unterstuetzt, starte im Konsolenmodus.");
+        }
+
+        logInfo("Druecken Sie STRG+C, um das Programm zu beenden.");
+        try {
+            runMovement(mode);
         } catch (InterruptedException e) {
             logInfo("--- Simple Activiti beendet ---");
             Thread.currentThread().interrupt();
+        }
+    }
+
+    /**
+     * Fuehrt die Aktivitaetssimulation im angegebenen Modus aus, bis der Thread unterbrochen wird.
+     * Unter Wayland wird statt Mausbewegung der systemd-inhibit-Fallback verwendet.
+     */
+    static void runMovement(int mode) throws InterruptedException {
+        if (isWayland()) {
+            try {
+                runWaylandFallback();
+            } catch (IOException e) {
+                logSevere("systemd-inhibit konnte nicht gestartet werden: " + e.getMessage());
+                System.err.println("WARNUNG: Fallback nicht moeglich, versuche es trotzdem mit java.awt.Robot.");
+            }
+        }
+
+        Robot robot;
+        try {
+            robot = new Robot();
+        } catch (AWTException e) {
+            logSevere("Fehler beim Erstellen der Robot-Instanz. Moeglicherweise fehlen Berechtigungen.");
+            logSevere(e.toString());
+            return;
+        }
+        if (mode == 1) {
+            runSimpleMode(robot);
+        } else {
+            runNaturalMode(robot);
         }
     }
 
@@ -208,7 +243,7 @@ public class Main {
 
     }
 
-    private static boolean isWayland() {
+    static boolean isWayland() {
         String sessionType = System.getenv("XDG_SESSION_TYPE");
         return "wayland".equalsIgnoreCase(sessionType)
                 || (System.getenv("WAYLAND_DISPLAY") != null && !"x11".equalsIgnoreCase(sessionType));
@@ -223,19 +258,13 @@ public class Main {
     }
 
     /**
-     * Wayland-Fallback: ruft periodisch systemd-inhibit auf.
+     * Wayland-Fallback: ruft periodisch systemd-inhibit auf, bis der Thread unterbrochen wird.
+     * Beim Unterbrechen werden alle Inhibit-Locks sofort freigegeben.
      *
-     * @return false, wenn systemd-inhibit nicht gestartet werden konnte (dann Robot-Versuch)
+     * @throws IOException wenn systemd-inhibit nicht gestartet werden konnte (dann Robot-Versuch)
      */
-    private static boolean runWaylandFallback() {
-        final List<Process> processes = new ArrayList<>();
-        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
-            synchronized (processes) {
-                for (Process p : processes) {
-                    p.destroy();
-                }
-            }
-        }));
+    @SuppressWarnings("InfiniteLoopStatement") // Endlosschleife ist hier beabsichtigt
+    private static void runWaylandFallback() throws IOException, InterruptedException {
         logInfo("Wayland-Fallback gestartet: systemd-inhibit wird alle " + (INHIBIT_INTERVAL_MS / 1000) + " Sekunden aufgerufen.");
         try {
             while (true) {
@@ -244,35 +273,39 @@ public class Main {
                         .redirectErrorStream(true)
                         .redirectOutput(ProcessBuilder.Redirect.INHERIT)
                         .start();
-                synchronized (processes) {
-                    processes.removeIf(old -> !old.isAlive());
-                    processes.add(p);
+                synchronized (INHIBIT_PROCESSES) {
+                    INHIBIT_PROCESSES.removeIf(old -> !old.isAlive());
+                    INHIBIT_PROCESSES.add(p);
                 }
                 Thread.sleep(INHIBIT_INTERVAL_MS);
             }
-        } catch (IOException e) {
-            logSevere("systemd-inhibit konnte nicht gestartet werden: " + e.getMessage());
-            return false;
-        } catch (InterruptedException e) {
-            logInfo("--- Simple Activiti beendet ---");
-            Thread.currentThread().interrupt();
-            return true;
+        } finally {
+            destroyInhibitProcesses();
         }
     }
 
-    private static void logInfo(String message) {
+    private static void destroyInhibitProcesses() {
+        synchronized (INHIBIT_PROCESSES) {
+            for (Process p : INHIBIT_PROCESSES) {
+                p.destroy();
+            }
+            INHIBIT_PROCESSES.clear();
+        }
+    }
+
+    static void logInfo(String message) {
         if (!quietMode) {
             logger.info(message);
         }
     }
 
-    private static void logWarning(String message) {
+    static void logWarning(String message) {
         if (!quietMode) {
             logger.warning(message);
         }
     }
 
-    private static void logSevere(String message) {
+    static void logSevere(String message) {
         if (!quietMode) {
             logger.severe(message);
         }
